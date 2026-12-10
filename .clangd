@@ -1,0 +1,4 @@
+If:
+  PathMatch: otl_tui\.h
+CompileFlags:
+  Add: [-DOTL_TUI_IMPLEMENTATION]
