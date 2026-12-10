@@ -124,17 +124,46 @@ typedef struct {
 } OTL_TUI_SCENE_HDL;
 
 /* ---------------------------------------------------------------------------
+ * Input
+ * ------------------------------------------------------------------------- */
+
+typedef void (*OTL_TUI_INPUT_CALLBACK)(OTL_TUI_HDL* hdl, void* args);
+
+typedef struct OTL_TUI_INPUT_HDL OTL_TUI_INPUT_HDL;
+
+struct OTL_TUI_INPUT_HDL {
+  OTL_TUI_HDL* hdl;
+  OTL_TUI_INPUT_HDL* next;
+  OTL_TUI_INPUT_HDL* prev;
+  char c;
+  OTL_TUI_INPUT_CALLBACK callback;
+  void* args;
+};
+
+typedef OTL_TUI_INPUT_HDL* OTL_TUI_INPUT;
+
+typedef struct {
+  OTL_TUI_INPUT_HDL* head;
+  OTL_TUI_INPUT_HDL* tail;
+} OTL_TUI_INPUT_LIST_HDL;
+
+/* ---------------------------------------------------------------------------
  * TUI
  * ------------------------------------------------------------------------- */
 
-struct OTL_TUI_HDL {
-  OTL_TUI_INTERFACE_HDL interface;
-  OTL_TUI_SCENE_HDL* scene;
+typedef struct {
   uint32_t update_rate;
   uint32_t update_count;
   uint32_t current_group_id;
   bool redraw_all;
   int group_count;
+} OTL_TUI_OPTIONS;
+
+struct OTL_TUI_HDL {
+  OTL_TUI_INTERFACE_HDL interface;
+  OTL_TUI_SCENE_HDL* scene;
+  OTL_TUI_OPTIONS* options;
+  OTL_TUI_INPUT_LIST_HDL* inputs;
 };
 
 OTL_DEF bool otl_tui_create(OTL_TUI_HDL* hdl,
@@ -153,10 +182,14 @@ OTL_DEF void otl_widget_destroy(OTL_TUI_WIDGET widget);
 OTL_DEF void otl_widget_pos(OTL_TUI_WIDGET widget, OTL_TUI_POS pos_a, OTL_TUI_POS pos_b);
 OTL_DEF void otl_widget_color_foreground(OTL_TUI_WIDGET widget, OTL_TUI_COLOR color);
 OTL_DEF void otl_widget_color_background(OTL_TUI_WIDGET widget, OTL_TUI_COLOR color);
-OTL_DEF void otl_widget_visible(OTL_TUI_WIDGET widget, bool visible);
+OTL_DEF void otl_widget_show(OTL_TUI_WIDGET widget, bool visible);
 OTL_DEF bool otl_widget_ctl_list(OTL_TUI_WIDGET widget, ...);
 
 #define otl_widget_ctl(...) otl_widget_ctl_list(__VA_ARGS__, NULL)
+
+OTL_DEF OTL_TUI_INPUT otl_input_create(OTL_TUI_HDL* hdl, char c,
+                                       OTL_TUI_INPUT_CALLBACK callback, void* args);
+OTL_DEF void otl_input_destroy(OTL_TUI_INPUT input);
 
 
 
@@ -335,7 +368,7 @@ static void otl_priv_draw_all(OTL_TUI_HDL* hdl) {
 }
 
 static void otl_priv_changed(OTL_TUI_WIDGET w, bool layout) {
-  if (layout || w->type == OTL_TUI_WIDGET_BACKGROUND) w->hdl->redraw_all = true;
+  if (layout || w->type == OTL_TUI_WIDGET_BACKGROUND) w->hdl->options->redraw_all = true;
   else                                                w->updated = true;
 }
 
@@ -343,6 +376,33 @@ static void otl_priv_content_clear(OTL_TUI_WIDGET w) {
   if (w->type == OTL_TUI_WIDGET_TEXT && w->content.s != NULL) {
     w->hdl->interface.otl_free(w->content.s);
     w->content.s = NULL;
+  }
+}
+
+/* Reads everything pending on rx, keeps only the last character and runs the
+ * callback of the first input registered for it. */
+static void otl_priv_input_process(OTL_TUI_HDL* hdl) {
+  if (hdl->interface.otl_rx == NULL) return;
+
+  char buf[32];
+  uint32_t len;
+  bool received = false;
+  char last = '\0';
+
+  do {
+    len = 0;
+    hdl->interface.otl_rx(buf, &len, (uint32_t)sizeof(buf));
+    if (len == 0 || len > sizeof(buf)) break;
+    last = buf[len - 1];
+    received = true;
+  } while (len == sizeof(buf));
+
+  if (!received) return;
+
+  for (OTL_TUI_INPUT in = hdl->inputs->head; in != NULL; in = in->next) {
+    if (in->c != last) continue;
+    if (in->callback != NULL) in->callback(hdl, in->args);
+    return;
   }
 }
 
@@ -363,22 +423,36 @@ OTL_DEF bool otl_tui_create(OTL_TUI_HDL* hdl,
   hdl->interface.otl_free   = otl_interface_free;
   hdl->interface.otl_tx     = otl_interface_tx;
   hdl->interface.otl_rx     = otl_interface_rx;
-  hdl->update_rate = 10;
-  hdl->redraw_all  = true;
-  hdl->current_group_id = 0;
 
   hdl->scene = hdl->interface.otl_malloc(sizeof(OTL_TUI_SCENE_HDL));
   if (hdl->scene == NULL) goto err_1;
   memset(hdl->scene, 0, sizeof(OTL_TUI_SCENE_HDL));
 
+  hdl->options = hdl->interface.otl_malloc(sizeof(OTL_TUI_OPTIONS));
+  if (hdl->options == NULL) goto err_2;
+  memset(hdl->options, 0, sizeof(OTL_TUI_OPTIONS));
+  hdl->options->update_rate      = 10;
+  hdl->options->redraw_all       = true;
+  hdl->options->current_group_id = 0;
+
+  hdl->inputs = hdl->interface.otl_malloc(sizeof(OTL_TUI_INPUT_LIST_HDL));
+  if (hdl->inputs == NULL) goto err_3;
+  memset(hdl->inputs, 0, sizeof(OTL_TUI_INPUT_LIST_HDL));
+
   return true;
 
+err_3:
+  hdl->interface.otl_free(hdl->options);
+  hdl->options = NULL;
+err_2:
+  hdl->interface.otl_free(hdl->scene);
+  hdl->scene = NULL;
 err_1:
   return false;
 }
 
 OTL_DEF void otl_tui_free(OTL_TUI_HDL* hdl) {
-  if (hdl == NULL || hdl->scene == NULL) return;
+  if (hdl == NULL || hdl->scene == NULL || hdl->options == NULL || hdl->inputs == NULL) return;
 
   int bottom = -1;
   for (OTL_TUI_WIDGET w = hdl->scene->head; w != NULL; w = w->link.next) {
@@ -398,18 +472,26 @@ OTL_DEF void otl_tui_free(OTL_TUI_HDL* hdl) {
 
   hdl->interface.otl_free(hdl->scene);
   hdl->scene = NULL;
+  hdl->interface.otl_free(hdl->options);
+  hdl->options = NULL;
+
+  while (hdl->inputs->head != NULL) otl_input_destroy(hdl->inputs->head);
+  hdl->interface.otl_free(hdl->inputs);
+  hdl->inputs = NULL;
 }
 
 OTL_DEF void otl_update(OTL_TUI_HDL* hdl) {
-  if (hdl == NULL || hdl->scene == NULL) return;
+  if (hdl == NULL || hdl->scene == NULL || hdl->options == NULL || hdl->inputs == NULL) return;
 
-  if (hdl->update_rate > 0 && ++hdl->update_count >= hdl->update_rate) {
-    hdl->redraw_all = true;
+  otl_priv_input_process(hdl);
+
+  if (hdl->options->update_rate > 0 && ++hdl->options->update_count >= hdl->options->update_rate) {
+    hdl->options->redraw_all = true;
   }
 
-  if (hdl->redraw_all) {
-    hdl->redraw_all = false;
-    hdl->update_count = 0;
+  if (hdl->options->redraw_all) {
+    hdl->options->redraw_all = false;
+    hdl->options->update_count = 0;
     otl_priv_draw_all(hdl);
     return;
   }
@@ -422,9 +504,9 @@ OTL_DEF void otl_update(OTL_TUI_HDL* hdl) {
 }
 
 OTL_DEF void otl_update_rate(OTL_TUI_HDL* hdl, uint32_t rate) {
-  if (hdl == NULL) return;
-  hdl->update_rate  = rate;
-  hdl->update_count = 0;
+  if (hdl == NULL || hdl->options == NULL) return;
+  hdl->options->update_rate  = rate;
+  hdl->options->update_count = 0;
 }
 
 /* ---------------------------------------------------------------------------
@@ -432,7 +514,7 @@ OTL_DEF void otl_update_rate(OTL_TUI_HDL* hdl, uint32_t rate) {
  * ------------------------------------------------------------------------- */
 
 OTL_DEF OTL_TUI_WIDGET otl_widget_create(OTL_TUI_HDL* hdl, OTL_TUI_WIDGET_T type) {
-  if (hdl == NULL || hdl->scene == NULL) return NULL;
+  if (hdl == NULL || hdl->scene == NULL || hdl->options == NULL) return NULL;
 
   OTL_TUI_WIDGET w = hdl->interface.otl_malloc(sizeof(OTL_TUI_WIDGET_HDL));
   if (w == NULL) return NULL;
@@ -446,9 +528,9 @@ OTL_DEF OTL_TUI_WIDGET otl_widget_create(OTL_TUI_HDL* hdl, OTL_TUI_WIDGET_T type
   w->group_id = 0;
 
   if (type == OTL_TUI_WIDGET_LINE)  w->content.c = '-';
-  if (type == OTL_TUI_WIDGET_GROUP) w->content.id = ++hdl->group_count;
+  if (type == OTL_TUI_WIDGET_GROUP) w->content.id = ++hdl->options->group_count;
 
-  if (type == OTL_TUI_WIDGET_GROUP) w->group_id = hdl->current_group_id++;
+  if (type == OTL_TUI_WIDGET_GROUP) w->group_id = hdl->options->current_group_id++;
 
   w->link.prev = hdl->scene->tail;
   if (hdl->scene->tail != NULL) hdl->scene->tail->link.next = w;
@@ -474,7 +556,7 @@ OTL_DEF void otl_widget_destroy(OTL_TUI_WIDGET widget) {
     }
   }
 
-  widget->hdl->redraw_all = true;
+  widget->hdl->options->redraw_all = true;
   otl_priv_content_clear(widget);
   widget->hdl->interface.otl_free(widget);
 }
@@ -516,14 +598,14 @@ OTL_DEF void otl_widget_color_background(OTL_TUI_WIDGET widget, OTL_TUI_COLOR co
   otl_priv_changed(widget, false);
 }
 
-OTL_DEF void otl_widget_visible(OTL_TUI_WIDGET widget, bool visible) {
+OTL_DEF void otl_widget_show(OTL_TUI_WIDGET widget, bool visible) {
   if (widget == NULL || widget->options.visible == visible) return;
   widget->options.visible = visible;
   otl_priv_changed(widget, true);
 
   if (widget->type != OTL_TUI_WIDGET_GROUP) return;
   for (OTL_TUI_WIDGET w = widget->hdl->scene->head; w != NULL; w = w->link.next) {
-    if (w->group_id == widget->content.id) otl_widget_visible(w, visible);
+    if (w->group_id == widget->content.id) otl_widget_show(w, visible);
   }
 }
 
@@ -579,7 +661,7 @@ OTL_DEF bool otl_widget_ctl_list(OTL_TUI_WIDGET widget, ...) {
       while ((w = va_arg(args, OTL_TUI_WIDGET)) != NULL) {
         if (w == widget || w->hdl != widget->hdl) { ok = false; continue; }
         w->group_id = widget->content.id;
-        otl_widget_visible(w, widget->options.visible);
+        otl_widget_show(w, widget->options.visible);
       }
       break;
     }
@@ -591,6 +673,43 @@ OTL_DEF bool otl_widget_ctl_list(OTL_TUI_WIDGET widget, ...) {
   va_end(args);
   if (changed) otl_priv_changed(widget, false);
   return ok;
+}
+
+/* ---------------------------------------------------------------------------
+ * Input
+ * ------------------------------------------------------------------------- */
+
+OTL_DEF OTL_TUI_INPUT otl_input_create(OTL_TUI_HDL* hdl, char c,
+                                       OTL_TUI_INPUT_CALLBACK callback, void* args) {
+  if (hdl == NULL || hdl->inputs == NULL || callback == NULL) return NULL;
+
+  OTL_TUI_INPUT in = hdl->interface.otl_malloc(sizeof(OTL_TUI_INPUT_HDL));
+  if (in == NULL) return NULL;
+  memset(in, 0, sizeof(OTL_TUI_INPUT_HDL));
+
+  in->hdl      = hdl;
+  in->c        = c;
+  in->callback = callback;
+  in->args     = args;
+
+  in->prev = hdl->inputs->tail;
+  if (hdl->inputs->tail != NULL) hdl->inputs->tail->next = in;
+  else                           hdl->inputs->head = in;
+  hdl->inputs->tail = in;
+
+  return in;
+}
+
+OTL_DEF void otl_input_destroy(OTL_TUI_INPUT input) {
+  if (input == NULL) return;
+  OTL_TUI_INPUT_LIST_HDL* list = input->hdl->inputs;
+
+  if (input->prev != NULL) input->prev->next = input->next;
+  else                     list->head = input->next;
+  if (input->next != NULL) input->next->prev = input->prev;
+  else                     list->tail = input->prev;
+
+  input->hdl->interface.otl_free(input);
 }
 
 #endif // OTL_TUI_IMPLEMENTATION_DONE

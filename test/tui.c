@@ -7,6 +7,24 @@
 
 #include "common.h"
 
+
+static void on_g(OTL_TUI_HDL* hdl, void* args) {
+  (void)hdl;
+  OTL_TUI_WIDGET w = (OTL_TUI_WIDGET)args;
+  otl_widget_show(w, false);
+}
+
+static void on_f(OTL_TUI_HDL* hdl, void* args) {
+  (void)hdl;
+  OTL_TUI_WIDGET w = (OTL_TUI_WIDGET)args;
+  otl_widget_show(w, true);
+}
+
+static void on_quit(OTL_TUI_HDL* hdl, void* args) {
+  (void)hdl;
+  *(bool*)args = false;
+}
+
 int main(int argc, char** argv) {
   (void)argc;
   (void)argv;
@@ -56,23 +74,20 @@ int main(int argc, char** argv) {
   otl_widget_pos(ctj_val, (OTL_TUI_POS){.x=10, .y=3}, (OTL_TUI_POS){.x=20, .y=3});
   otl_widget_color_foreground(ctj_val, OTL_TUI_COLOR_BRIGHT_WHITE);
 
-  otl_widget_ctl(group2, ctj, upper_line);
-  otl_widget_visible(group2, false);
+  otl_widget_ctl(group2, ctj, ctj_val);
+
 
   float value = 0.0f;
+  bool running = true;
 
-  int cnt = 0;
-  bool v = false;
-  while(true) {
+  if (!otl_input_create(&tui, 'g', on_g, group2)) goto err_2;
+  if (!otl_input_create(&tui, 'f', on_f, group2)) goto err_2;
+  if (!otl_input_create(&tui, 'q', on_quit, &running)) goto err_2;
+
+  while(running) {
     otl_widget_ctl(ctj_val, value);
     value += 0.1;
     otl_update(&tui);
-
-    if ( (cnt++ % 10) == 0) {
-      otl_widget_visible(group2, v);
-      v = !v;
-    }
-    
     sleep(1);
   }
   
