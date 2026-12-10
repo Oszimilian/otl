@@ -1,3 +1,12 @@
+/*
+ *   Author:    Maximilian Hoffmann
+ *   Date:      10.12.2026
+ *   Name:      otl_tui.h
+ *   Version:   1.0.0
+ *   Lizenz:    GPL v.2
+ */
+
+
 #ifndef _OTL_TUI_H_
 #define _OTL_TUI_H_
 
